@@ -5,8 +5,17 @@ from .importer import SubmissionImporter
 from .config import ProcessingConfig
 
 def main():
+    # ЛР5: решения преподавателя доступны и через основной CLI.
+    if len(sys.argv) >= 2 and sys.argv[1] in {"decide", "list-decisions"}:
+        from .decisions.cli import main as decisions_main
+
+        if sys.argv[1] == "list-decisions":
+            sys.exit(decisions_main(["list", *sys.argv[2:]]))
+        sys.exit(decisions_main(sys.argv[1:]))
+
     if len(sys.argv) < 2:
         print("Использование: python -m submission_system.cli <path_to_jsonl>")
+        print("             python -m submission_system.cli decide --help")
         sys.exit(1)
 
     file_path = sys.argv[1]

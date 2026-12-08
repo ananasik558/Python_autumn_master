@@ -8,8 +8,13 @@ Job и idempotency_key создаются одной транзакцией; д�
 from __future__ import annotations
 
 import asyncio
-from typing import Optional
+from typing import Any, Optional
 
+from ..decisions import (
+    DecisionError,
+    TeacherDecision,
+    TeacherDecisionService,
+)
 from ..jobs import (
     AnalysisExecutor,
     AnalysisJob,
@@ -29,6 +34,7 @@ from .schemas import (
     AnalysisStartRequest,
     AnalyzerInfo,
     SubmissionCreate,
+    TeacherDecisionCreate,
 )
 from .settings import Settings
 
@@ -61,7 +67,9 @@ class AnalysisApiService:
         self.store = store
         self.executor = executor
         self.settings = settings
+        self.recovery: dict = {}
         self._idempotency_lock = asyncio.Lock()
+        self.decisions = TeacherDecisionService(store)
 
     # ------------------------------------------------------------------
     # Сдачи
@@ -247,6 +255,7 @@ class AnalysisApiService:
                 config_hash=config_hash,
                 timeout_seconds=timeout_seconds,
                 attempt_no=attempt_no,
+                max_attempts=self.settings.max_attempts,
             )
 
             # job и idempotency_key создаются одной транзакцией: при падении
@@ -358,6 +367,109 @@ class AnalysisApiService:
                 job=job,
             )
         return job.result
+
+    # ------------------------------------------------------------------
+    # Решения преподавателя (ЛР5)
+    # ------------------------------------------------------------------
+    def create_decision(
+        self,
+        job_id: str,
+        request: TeacherDecisionCreate,
+        actor: Optional[Actor] = None,
+    ) -> TeacherDecision:
+        if actor is not None and actor.is_student:
+            raise ServiceError(
+                403,
+                "forbidden",
+                "Студент не может выносить решение преподавателя",
+            )
+        # get_job проверяет, что teacher видит только своё задание.
+        job = self.get_job(job_id, actor)
+        if actor is not None and actor.is_teacher:
+            submission = self.store.submissions.get(job.submission_id)
+            if submission is None or not actor.can_read_submission(submission):
+                raise ServiceError(403, "forbidden", "Нет доступа к этому заданию")
+        try:
+            return self.decisions.create_decision(
+                teacher_id=actor.actor_id if actor is not None else "teacher",
+                outcome=request.outcome,
+                rationale=request.rationale,
+                job_id=job_id,
+            )
+        except DecisionError as error:
+            raise self._decision_service_error(error) from error
+
+    def create_decision_for_report(
+        self,
+        report_id: str,
+        request: TeacherDecisionCreate,
+        actor: Optional[Actor] = None,
+    ) -> TeacherDecision:
+        job = self.store.jobs.find_by_report_id(report_id)
+        if job is None:
+            raise ServiceError(404, "report_not_found", "Отчёт не найден")
+        return self.create_decision(job.job_id, request, actor)
+
+    def list_decisions(
+        self,
+        job_id: str,
+        actor: Optional[Actor] = None,
+    ) -> list[TeacherDecision]:
+        job = self.get_job(job_id, actor)
+        if job.status is not JobStatus.SUCCEEDED or job.result is None:
+            raise ServiceError(
+                409,
+                "report_not_ready",
+                f"Отчёт недоступен: статус задачи {job.status.value}",
+                job=job,
+            )
+        return self.store.decisions.list_for_report(job.result.report_id)
+
+    def get_feedback(
+        self,
+        job_id: str,
+        actor: Optional[Actor] = None,
+    ) -> tuple[AnalysisReport, list[TeacherDecision]]:
+        report = self.get_report(job_id, actor)
+        decisions = self.store.decisions.list_for_report(report.report_id)
+        return report, decisions
+
+    @staticmethod
+    def _decision_service_error(error: DecisionError) -> ServiceError:
+        mapping = {
+            "job_not_found": 404,
+            "report_not_found": 404,
+            "report_not_ready": 409,
+            "report_mismatch": 409,
+            "decision_conflict": 409,
+            "invalid_decision": 422,
+            "report_id_required": 422,
+        }
+        return ServiceError(
+            mapping.get(error.code, 400),
+            error.code,
+            error.message,
+        )
+
+    def get_attempts(
+        self,
+        job_id: str,
+        actor: Optional[Actor] = None,
+    ) -> list[Any]:
+        self.get_job(job_id, actor)
+        list_attempts = getattr(self.store.jobs, "list_attempts", None)
+        if list_attempts is None:
+            return []
+        return list(list_attempts(job_id))
+
+    def stats(self) -> dict[str, Any]:
+        """Сводка для диагностики: статусы, retry, восстановление."""
+
+        return {
+            "executor": self.executor.stats(),
+            "recovery": dict(self.recovery),
+            "structured_log_path": self.settings.structured_log_path or None,
+        }
 
     async def cancel(
         self,

@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import secrets
 from dataclasses import dataclass
 from typing import Literal, Optional
@@ -68,8 +69,13 @@ def resolve_actor(settings: Settings, provided_key: str | None) -> Optional[Acto
             )
     for key, assignment_ids in settings.teacher_keys.items():
         if secrets.compare_digest(provided_key, str(key)):
+            # Не используем сам API-ключ как teacher_id: решение уходит
+            # студенту, и ключ не должен попадать в отчёт/историю.
+            teacher_id = "teacher-" + hashlib.sha256(
+                str(key).encode("utf-8")
+            ).hexdigest()[:12]
             return Actor(
-                actor_id=str(key),
+                actor_id=teacher_id,
                 role="teacher",
                 assignment_ids=frozenset(str(item) for item in assignment_ids),
             )

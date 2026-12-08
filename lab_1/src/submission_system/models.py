@@ -1,3 +1,4 @@
+import uuid
 from dataclasses import dataclass, field
 from typing import Optional, List, Dict, Any
 from datetime import datetime
@@ -53,6 +54,17 @@ class AnalysisReport:
     prompt_version: Optional[str] = None
     mlflow_run_id: Optional[str] = None
     config_hash: Optional[str] = None
+    # ЛР4: отчёт может быть валидным результатом с обязательной ручной
+    # проверкой (модель недоступна, сработал fallback, недостаточно evidence).
+    # processing_error объясняет причину, не подменяя результат модели.
+    review_required: bool = False
+    processing_error: Optional[str] = None
+    criterion_status: Optional[str] = None
+    fallback_used: bool = False
+    requested_analyzer_id: Optional[str] = None
+    # Идентификатор канонического отчёта. TeacherDecision ссылается на него,
+    # а не на job_id, поэтому решение преподавателя отделено от задачи.
+    report_id: str = field(default_factory=lambda: f"report-{uuid.uuid4().hex}")
 
 @dataclass
 class Assignment:

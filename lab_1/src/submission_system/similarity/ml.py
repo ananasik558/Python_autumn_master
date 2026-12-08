@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
 from .corpus import write_jsonl
+from .ml_checks import check_feature_schema
 from .evaluation import (
     MethodEvaluation,
     ScoredPair,
@@ -220,14 +221,21 @@ class ModelBundle:
     imputer: dict[str, float]
     scaler: StandardScaler
     model: LogisticRegression
+    # Схема фиксируется вместе с артефактом: несовместимый набор признаков
+    # должен падать явно, а не давать молча неверный score.
+    feature_names: tuple[str, ...] = FEATURE_NAMES
+    trained_at: Optional[str] = None
 
     def predict(self, rows: Iterable[Mapping[str, Any]]) -> list[float]:
+        check_feature_schema(self.feature_names, FEATURE_NAMES)
         row_list = list(rows)
         matrix = build_matrix(row_list, self.imputer)
         return validate_model_scores(self.model.predict_proba(self.scaler.transform(matrix)))
 
     def to_dict(self) -> dict[str, Any]:
         return {
+            "feature_names": list(self.feature_names),
+            "trained_at": self.trained_at,
             "imputer_medians": dict(self.imputer),
             "scaler": self.scaler.to_dict(),
             "logistic_regression": self.model.to_dict(),

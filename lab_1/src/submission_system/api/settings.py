@@ -35,6 +35,15 @@ class Settings:
     prompt_version: str = "retrieval-feedback-1.0.0"
     mlflow_run_id: str = ""
     provider_api_key: str = ""
+    # ЛР4: ограниченные повторы, защита входа и fallback.
+    max_attempts: int = 3
+    retry_base_delay: float = 0.05
+    retry_max_delay: float = 1.0
+    retry_jitter: float = 0.1
+    retry_seed: int = 0
+    max_input_chars: int = 100_000
+    fallback_enabled: bool = True
+    structured_log_path: str = ""
 
     def __post_init__(self) -> None:
         if self.executor_concurrency < 1:
@@ -51,6 +60,14 @@ class Settings:
             raise ValueError("execution_model должен быть 'thread' или 'process'")
         if self.model_mode not in {"stub", "unavailable"}:
             raise ValueError("model_mode должен быть 'stub' или 'unavailable'")
+        if self.max_attempts < 1:
+            raise ValueError("max_attempts должен быть >= 1")
+        if self.retry_base_delay < 0 or self.retry_max_delay < 0:
+            raise ValueError("задержки retry не могут быть отрицательными")
+        if not 0.0 <= self.retry_jitter <= 1.0:
+            raise ValueError("retry_jitter должен быть в диапазоне [0, 1]")
+        if self.max_input_chars < 1:
+            raise ValueError("max_input_chars должен быть >= 1")
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -77,6 +94,14 @@ class Settings:
             ),
             mlflow_run_id=os.getenv("ANALYZER_MLFLOW_RUN_ID", ""),
             provider_api_key=os.getenv("MODEL_PROVIDER_API_KEY", ""),
+            max_attempts=int(os.getenv("ANALYZER_MAX_ATTEMPTS", "3")),
+            retry_base_delay=float(os.getenv("ANALYZER_RETRY_BASE_DELAY", "0.05")),
+            retry_max_delay=float(os.getenv("ANALYZER_RETRY_MAX_DELAY", "1.0")),
+            retry_jitter=float(os.getenv("ANALYZER_RETRY_JITTER", "0.1")),
+            retry_seed=int(os.getenv("ANALYZER_RETRY_SEED", "0")),
+            max_input_chars=int(os.getenv("ANALYZER_MAX_INPUT_CHARS", "100000")),
+            fallback_enabled=os.getenv("ANALYZER_FALLBACK_ENABLED", "1") == "1",
+            structured_log_path=os.getenv("ANALYZER_LOG_PATH", ""),
         )
 
 

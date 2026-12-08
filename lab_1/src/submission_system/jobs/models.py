@@ -51,6 +51,18 @@ class JobErrorCode(str, Enum):
     IDEMPOTENCY_CONFLICT = "idempotency_conflict"
     INTERRUPTED = "interrupted"
     INCONSISTENT_STATE = "inconsistent_state"
+    # ЛР4: отказы, которые нельзя повторять без изменения входа.
+    INVALID_INPUT = "invalid_input"
+    INPUT_TOO_LONG = "input_too_long"
+    INVALID_JSON_RESPONSE = "invalid_json_response"
+    EVIDENCE_REFERENCE_INVALID = "evidence_reference_invalid"
+    FEATURE_SCHEMA_MISMATCH = "feature_schema_mismatch"
+    STALE_ARTIFACT = "stale_artifact"
+    INSUFFICIENT_EVIDENCE = "insufficient_evidence"
+    PROMPT_INJECTION = "prompt_injection"
+    # ЛР4: временные отказы, для которых разрешён ограниченный retry.
+    RATE_LIMITED = "rate_limited"
+    PROVIDER_ERROR = "provider_error"
 
     def __str__(self) -> str:
         return self.value
@@ -111,8 +123,14 @@ class AnalysisJob:
     analyzer_id: str
     config_hash: str = ""
     status: JobStatus = JobStatus.QUEUED
+    # attempt_no — номер пользовательской попытки (новый idempotency_key
+    # после завершённой задачи). retry_count — автоматические повторы внутри
+    # этой попытки; история повторов хранится в job_attempts.
     attempt_no: int = 1
+    retry_count: int = 0
+    max_attempts: int = 3
     timeout_seconds: float = 30.0
+    correlation_id: str = field(default_factory=lambda: f"corr-{uuid.uuid4().hex}")
     created_at: str = field(default_factory=utc_now)
     queued_at: Optional[str] = None
     started_at: Optional[str] = None
@@ -120,11 +138,19 @@ class AnalysisJob:
     updated_at: Optional[str] = None
     error_code: Optional[JobErrorCode] = None
     error_message: Optional[str] = None
+    error_class: Optional[str] = None
+    # Если отчёт получить не удалось, job явно сигнализирует о ручном разборе.
+    review_required: bool = False
+    processing_error: Optional[str] = None
     result: Optional[AnalysisReport] = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         if self.attempt_no < 1:
             raise ValueError("attempt_no должен быть >= 1")
+        if self.retry_count < 0:
+            raise ValueError("retry_count не может быть отрицательным")
+        if self.max_attempts < 1:
+            raise ValueError("max_attempts должен быть >= 1")
         if self.timeout_seconds < 0:
             raise ValueError("timeout_seconds не может быть отрицательным")
         if not isinstance(self.status, JobStatus):
@@ -156,6 +182,13 @@ class AnalysisJob:
             )
         self.status = JobStatus.SUCCEEDED
         self.result = report
+        # Диагностика временных отказов остаётся в job_attempts; итоговая
+        # задача не должна выглядеть ошибочной после успешного повтора.
+        self.error_code = None
+        self.error_message = None
+        self.error_class = None
+        self.review_required = bool(report.review_required)
+        self.processing_error = report.processing_error
         self.finished_at = utc_now()
         self.updated_at = self.finished_at
 
@@ -207,6 +240,34 @@ class AnalysisJob:
         self.finished_at = utc_now()
         self.updated_at = self.finished_at
 
+    def mark_retry_scheduled(
+        self,
+        error_code: JobErrorCode,
+        message: str,
+        *,
+        error_class: str = "transient",
+    ) -> None:
+        """Фиксирует временный отказ перед автоматическим повтором.
+
+        Задача остаётся в ``running``: терминального отчёта ещё нет. Каждый
+        повтор отдельно записывается в ``job_attempts``, поэтому диагностика
+        предыдущих попыток не теряется.
+        """
+
+        if self.status is not JobStatus.RUNNING:
+            raise JobStateError(
+                f"Повтор допустим только для running, сейчас {self.status.value}"
+            )
+        if self.retry_count + 1 >= self.max_attempts:
+            raise JobStateError(
+                f"Исчерпан лимит повторов: {self.retry_count + 1}/{self.max_attempts}"
+            )
+        self.retry_count += 1
+        self.error_code = error_code
+        self.error_message = message
+        self.error_class = error_class
+        self.updated_at = utc_now()
+
     # ------------------------------------------------------------------
     # Производные значения для отчёта и тестов.
     # ------------------------------------------------------------------
@@ -245,6 +306,38 @@ class AnalysisJob:
         return payload
 
 
+@dataclass
+class JobAttempt:
+    """Диагностическая запись одной попытки выполнения.
+
+    Итоговый отчёт у задачи только один (поле ``AnalysisJob.result``), а
+    попытки хранят собственные статусы, коды ошибок и длительность. Это
+    позволяет разбирать retry, не перезаписывая историю.
+    """
+
+    job_id: str
+    attempt_no: int
+    retry_no: int
+    status: str
+    analyzer_id: str
+    analyzer_version: str
+    correlation_id: str
+    error_code: Optional[JobErrorCode] = None
+    error_class: Optional[str] = None
+    error_message: Optional[str] = None
+    started_at: Optional[str] = None
+    finished_at: Optional[str] = None
+    duration_ms: Optional[float] = None
+    detail: Optional[str] = None
+
+    def to_dict(self) -> dict[str, Any]:
+        payload = asdict(self)
+        payload["error_code"] = (
+            self.error_code.value if self.error_code is not None else None
+        )
+        return payload
+
+
 @dataclass(frozen=True)
 class SubmitResult:
     """Результат постановки задачи.
@@ -276,6 +369,23 @@ class JobStore:
 
     def __init__(self) -> None:
         self._jobs: dict[str, AnalysisJob] = {}
+        self._attempts: dict[str, list[JobAttempt]] = {}
+
+    def record_attempt(self, attempt: JobAttempt) -> None:
+        """Сохраняет диагностику попытки; повторная запись идемпотентна."""
+
+        attempts = self._attempts.setdefault(attempt.job_id, [])
+        for index, existing in enumerate(attempts):
+            if (
+                existing.attempt_no == attempt.attempt_no
+                and existing.retry_no == attempt.retry_no
+            ):
+                attempts[index] = attempt
+                return
+        attempts.append(attempt)
+
+    def list_attempts(self, job_id: str) -> list[JobAttempt]:
+        return list(self._attempts.get(job_id, ()))
 
     def add(self, job: AnalysisJob) -> None:
         if job.job_id in self._jobs:
@@ -319,8 +429,10 @@ def build_analysis_job(
     config_hash: str = "",
     timeout_seconds: float = 30.0,
     attempt_no: int = 1,
+    max_attempts: int = 3,
     job_id: Optional[str] = None,
     submission_hash: Optional[str] = None,
+    correlation_id: Optional[str] = None,
 ) -> AnalysisJob:
     """Создаёт описание задачи, но не ставит её в очередь.
 
@@ -339,6 +451,9 @@ def build_analysis_job(
         config_hash=config_hash,
         timeout_seconds=timeout_seconds,
         attempt_no=attempt_no,
+        max_attempts=max_attempts,
+        correlation_id=correlation_id
+        or f"corr-{uuid.uuid4().hex}",
     )
 
 

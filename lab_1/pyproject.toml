@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "submission-system"
-version = "0.4.0"
-description = "Приём, анализ сходства, ограниченный исполнитель и FastAPI-сервис с SQLite"
+version = "1.0.0"
+description = "Приём, анализ сходства, отказоустойчивый исполнитель, ручной разбор и FastAPI-сервис с SQLite"
 readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "MIT" }

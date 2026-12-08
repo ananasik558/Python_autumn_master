@@ -6,11 +6,12 @@
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Any, Optional
 
 from pydantic import BaseModel, Field
 
-from ..jobs.models import AnalysisJob
+from ..decisions.models import TeacherDecision
+from ..jobs.models import AnalysisJob, JobAttempt
 from ..models import AnalysisReport, Evidence, Submission
 
 
@@ -76,6 +77,7 @@ class EvidenceResponse(BaseModel):
 
 
 class ReportResponse(BaseModel):
+    report_id: str
     analyzer_id: str
     analyzer_version: str
     score: Optional[float] = None
@@ -87,10 +89,16 @@ class ReportResponse(BaseModel):
     prompt_version: Optional[str] = None
     mlflow_run_id: Optional[str] = None
     config_hash: Optional[str] = None
+    review_required: bool = False
+    processing_error: Optional[str] = None
+    criterion_status: Optional[str] = None
+    fallback_used: bool = False
+    requested_analyzer_id: Optional[str] = None
 
     @classmethod
     def from_report(cls, report: AnalysisReport) -> "ReportResponse":
         return cls(
+            report_id=report.report_id,
             analyzer_id=report.analyzer_id,
             analyzer_version=report.analyzer_version,
             score=report.score,
@@ -104,6 +112,11 @@ class ReportResponse(BaseModel):
             prompt_version=report.prompt_version,
             mlflow_run_id=report.mlflow_run_id,
             config_hash=report.config_hash,
+            review_required=report.review_required,
+            processing_error=report.processing_error,
+            criterion_status=report.criterion_status,
+            fallback_used=report.fallback_used,
+            requested_analyzer_id=report.requested_analyzer_id,
         )
 
 
@@ -115,6 +128,9 @@ class JobResponse(BaseModel):
     config_hash: str
     status: str
     attempt_no: int
+    retry_count: int = 0
+    max_attempts: int = 3
+    correlation_id: str = ""
     timeout_seconds: float
     created_at: str
     queued_at: Optional[str] = None
@@ -122,7 +138,11 @@ class JobResponse(BaseModel):
     finished_at: Optional[str] = None
     updated_at: Optional[str] = None
     error_code: Optional[str] = None
+    error_class: Optional[str] = None
     error_message: Optional[str] = None
+    review_required: bool = False
+    processing_error: Optional[str] = None
+    report_id: Optional[str] = None
     has_result: bool = False
     result: Optional[ReportResponse] = None
 
@@ -136,6 +156,9 @@ class JobResponse(BaseModel):
             config_hash=job.config_hash,
             status=job.status.value,
             attempt_no=job.attempt_no,
+            retry_count=job.retry_count,
+            max_attempts=job.max_attempts,
+            correlation_id=job.correlation_id,
             timeout_seconds=job.timeout_seconds,
             created_at=job.created_at,
             queued_at=job.queued_at,
@@ -143,7 +166,11 @@ class JobResponse(BaseModel):
             finished_at=job.finished_at,
             updated_at=job.updated_at,
             error_code=job.error_code.value if job.error_code else None,
+            error_class=job.error_class,
             error_message=job.error_message,
+            review_required=job.review_required,
+            processing_error=job.processing_error,
+            report_id=job.result.report_id if job.result else None,
             has_result=job.result is not None,
             result=ReportResponse.from_report(job.result) if job.result else None,
         )
@@ -153,6 +180,69 @@ class CancelResponse(BaseModel):
     job_id: str
     cancelled: bool
     status: str
+
+
+class AttemptResponse(BaseModel):
+    job_id: str
+    attempt_no: int
+    retry_no: int
+    status: str
+    analyzer_id: str
+    analyzer_version: str
+    correlation_id: str
+    error_code: Optional[str] = None
+    error_class: Optional[str] = None
+    error_message: Optional[str] = None
+    started_at: Optional[str] = None
+    finished_at: Optional[str] = None
+    duration_ms: Optional[float] = None
+    detail: Optional[str] = None
+
+    @classmethod
+    def from_attempt(cls, attempt: JobAttempt) -> "AttemptResponse":
+        return cls(
+            job_id=attempt.job_id,
+            attempt_no=attempt.attempt_no,
+            retry_no=attempt.retry_no,
+            status=attempt.status,
+            analyzer_id=attempt.analyzer_id,
+            analyzer_version=attempt.analyzer_version,
+            correlation_id=attempt.correlation_id,
+            error_code=attempt.error_code.value if attempt.error_code else None,
+            error_class=attempt.error_class,
+            error_message=attempt.error_message,
+            started_at=attempt.started_at,
+            finished_at=attempt.finished_at,
+            duration_ms=attempt.duration_ms,
+            detail=attempt.detail,
+        )
+
+
+class TeacherDecisionCreate(BaseModel):
+    outcome: str = Field(min_length=1)
+    rationale: str = ""
+
+
+class TeacherDecisionResponse(BaseModel):
+    decision_id: str
+    report_id: str
+    teacher_id: str
+    outcome: str
+    rationale: str
+    created_at: str
+
+    @classmethod
+    def from_decision(cls, decision: TeacherDecision) -> "TeacherDecisionResponse":
+        return cls(**decision.to_dict())
+
+
+class FeedbackResponse(BaseModel):
+    """Отчёт и разрешённая студенту обратная связь преподавателя."""
+
+    report: ReportResponse
+    decisions: list[TeacherDecisionResponse] = Field(default_factory=list)
+    latest_decision: Optional[TeacherDecisionResponse] = None
+    analyzer_feedback: str = ""
 
 
 class AnalyzerInfo(BaseModel):
@@ -167,4 +257,4 @@ class AnalyzerInfo(BaseModel):
 class HealthResponse(BaseModel):
     status: str
     database: str
-    recovered: dict[str, int] = Field(default_factory=dict)
+    recovered: dict[str, Any] = Field(default_factory=dict)

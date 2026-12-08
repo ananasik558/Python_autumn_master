@@ -1,0 +1,163 @@
+{
+  "release": "lab5",
+  "baseline_source": "artifacts/lab2/summary.json",
+  "candidate_source": "artifacts/lab5/final_evaluation/summary.json",
+  "tolerances": {
+    "threshold": 0.0,
+    "ml": 0.01
+  },
+  "seed": 0,
+  "corpus": {
+    "report_version": "2.2.0",
+    "baseline_corpus_fingerprint": "2c24573c986d0592",
+    "candidate_corpus_fingerprint": "2c24573c986d0592",
+    "baseline_config_hash": "95621d61c2908e61",
+    "candidate_config_hash": "95621d61c2908e61"
+  },
+  "methods": {
+    "token_3gram_jaccard": {
+      "tuning_threshold": {
+        "baseline": 0.08630952380952381,
+        "candidate": 0.08630952380952381
+      },
+      "evaluation": {
+        "precision": {
+          "baseline": 0.7619047619047619,
+          "candidate": 0.7619047619047619,
+          "delta": 0.0
+        },
+        "recall": {
+          "baseline": 1.0,
+          "candidate": 1.0,
+          "delta": 0.0
+        },
+        "f1": {
+          "baseline": 0.8648648648648648,
+          "candidate": 0.8648648648648648,
+          "delta": 0.0
+        },
+        "accuracy": {
+          "baseline": 0.7727272727272727,
+          "candidate": 0.7727272727272727,
+          "delta": 0.0
+        },
+        "review_rate": {
+          "baseline": 0.9545454545454546,
+          "candidate": 0.9545454545454546,
+          "delta": 0.0
+        }
+      },
+      "evaluation_auc": {
+        "baseline": 0.9270833333333334,
+        "candidate": 0.9270833333333334,
+        "delta": 0.0
+      }
+    },
+    "tfidf_cosine": {
+      "tuning_threshold": {
+        "baseline": 0.22311627505154585,
+        "candidate": 0.22311627505154585
+      },
+      "evaluation": {
+        "precision": {
+          "baseline": 0.7272727272727273,
+          "candidate": 0.7272727272727273,
+          "delta": 0.0
+        },
+        "recall": {
+          "baseline": 1.0,
+          "candidate": 1.0,
+          "delta": 0.0
+        },
+        "f1": {
+          "baseline": 0.8421052631578948,
+          "candidate": 0.8421052631578948,
+          "delta": 0.0
+        },
+        "accuracy": {
+          "baseline": 0.7272727272727273,
+          "candidate": 0.7272727272727273,
+          "delta": 0.0
+        },
+        "review_rate": {
+          "baseline": 1.0,
+          "candidate": 1.0,
+          "delta": 0.0
+        }
+      },
+      "evaluation_auc": {
+        "baseline": 0.875,
+        "candidate": 0.875,
+        "delta": 0.0
+      }
+    }
+  },
+  "selected_by_tuning": {
+    "precision": {
+      "baseline": 0.7272727272727273,
+      "candidate": 0.7272727272727273,
+      "delta": 0.0
+    },
+    "recall": {
+      "baseline": 1.0,
+      "candidate": 1.0,
+      "delta": 0.0
+    },
+    "f1": {
+      "baseline": 0.8421052631578948,
+      "candidate": 0.8421052631578948,
+      "delta": 0.0
+    },
+    "accuracy": {
+      "baseline": 0.7272727272727273,
+      "candidate": 0.7272727272727273,
+      "delta": 0.0
+    },
+    "review_rate": {
+      "baseline": 1.0,
+      "candidate": 1.0,
+      "delta": 0.0
+    }
+  },
+  "selected_method": {
+    "baseline": "tfidf_cosine",
+    "candidate": "tfidf_cosine"
+  },
+  "ml": {
+    "precision": {
+      "baseline": 0.8666666666666667,
+      "candidate": 0.8666666666666667,
+      "delta": 0.0
+    },
+    "recall": {
+      "baseline": 0.8125,
+      "candidate": 0.8125,
+      "delta": 0.0
+    },
+    "f1": {
+      "baseline": 0.8387096774193549,
+      "candidate": 0.8387096774193549,
+      "delta": 0.0
+    },
+    "accuracy": {
+      "baseline": 0.7727272727272727,
+      "candidate": 0.7727272727272727,
+      "delta": 0.0
+    },
+    "review_rate": {
+      "baseline": 0.6818181818181818,
+      "candidate": 0.6818181818181818,
+      "delta": 0.0
+    }
+  },
+  "ml_source": "artifacts/lab5/final_evaluation/ml_results.json",
+  "regressions": [],
+  "improvements": [],
+  "verdict": "no_regression",
+  "possible_regression": false,
+  "notes": [
+    "Сравниваются evaluation-метрики; порог выбирался только на tuning.",
+    "Один и тот же корпус и seed используются в baseline и candidate.",
+    "Регрессия фиксируется при падении метрики ниже baseline с допуском."
+  ]
+}

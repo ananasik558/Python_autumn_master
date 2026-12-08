@@ -1,0 +1,54 @@
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: submission-system:lab5
+    ports:
+      - "${ANALYZER_API_PORT:-8000}:8000"
+    environment:
+      ANALYZER_DB_PATH: /data/analysis.db
+      ANALYZER_API_KEY: ${ANALYZER_API_KEY:-dev-api-key}
+      ANALYZER_MODEL_MODE: ${ANALYZER_MODEL_MODE:-stub}
+      ANALYZER_LOG_PATH: /data/structured_logs.jsonl
+      ANALYZER_MLFLOW_RUN_ID: ${ANALYZER_MLFLOW_RUN_ID:-}
+      ANALYZER_MAX_ATTEMPTS: ${ANALYZER_MAX_ATTEMPTS:-3}
+      ANALYZER_FALLBACK_ENABLED: ${ANALYZER_FALLBACK_ENABLED:-1}
+      # Секрет провайдера не имеет значения по умолчанию. Пока он пуст,
+      # сервис работает в stub/baseline-режиме без внешних вызовов.
+      MODEL_PROVIDER_API_KEY: ${MODEL_PROVIDER_API_KEY:-}
+    volumes:
+      - lab5-data:/data
+    networks:
+      - labnet
+
+  mlflow:
+    # Профиль нужен, чтобы API можно было поднять offline без загрузки образа
+    # MLflow: docker compose up api. Полный стек: --profile mlflow.
+    profiles: ["mlflow"]
+    image: ${MLFLOW_IMAGE:-ghcr.io/mlflow/mlflow:v3.18.0}
+    command:
+      - mlflow
+      - server
+      - --backend-store-uri
+      - sqlite:////data/mlflow.db
+      - --default-artifact-root
+      - /data/mlartifacts
+      - --host
+      - 0.0.0.0
+      - --port
+      - "5000"
+    ports:
+      - "${MLFLOW_PORT:-5000}:5000"
+    volumes:
+      - lab5-mlflow:/data
+    networks:
+      - labnet
+
+volumes:
+  lab5-data:
+  lab5-mlflow:
+
+networks:
+  labnet:
+    driver: bridge

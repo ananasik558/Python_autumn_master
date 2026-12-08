@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections import deque
 from concurrent.futures import Executor, ProcessPoolExecutor, ThreadPoolExecutor
 from contextlib import suppress
@@ -32,8 +33,15 @@ from ..analysis_service import validate_analysis_report
 from ..models import AnalysisReport, Submission
 from ..repository import InMemoryRepository
 from .adapters import AdapterError, AnalysisAdapter
+from .errors import (
+    ErrorClass,
+    RetryPolicy,
+    classify_exception,
+    error_code_of,
+)
 from .models import (
     AnalysisJob,
+    JobAttempt,
     JobErrorCode,
     JobStateError,
     JobStatus,
@@ -42,6 +50,7 @@ from .models import (
     build_analysis_job,
     utc_now,
 )
+from .observability import NullLogger, StructuredLogger, redact
 
 
 ExecutorKind = Literal["thread", "process"]
@@ -56,6 +65,11 @@ class ExecutorConfig:
     default_timeout: float = 30.0
     executor_kind: ExecutorKind = "thread"
     auto_start: bool = True
+    max_attempts: int = 3
+    retry_base_delay: float = 0.05
+    retry_max_delay: float = 1.0
+    retry_jitter: float = 0.1
+    retry_seed: int = 0
 
     def __post_init__(self) -> None:
         if self.concurrency_limit < 1:
@@ -66,6 +80,22 @@ class ExecutorConfig:
             raise ValueError("default_timeout не может быть отрицательным")
         if self.executor_kind not in {"thread", "process"}:
             raise ValueError("executor_kind должен быть 'thread' или 'process'")
+        if self.max_attempts < 1:
+            raise ValueError("max_attempts должен быть >= 1")
+        if self.retry_base_delay < 0 or self.retry_max_delay < 0:
+            raise ValueError("задержки retry не могут быть отрицательными")
+        if not 0.0 <= self.retry_jitter <= 1.0:
+            raise ValueError("retry_jitter должен быть в диапазоне [0, 1]")
+
+    @property
+    def retry_policy(self) -> RetryPolicy:
+        return RetryPolicy(
+            max_attempts=self.max_attempts,
+            base_delay=self.retry_base_delay,
+            max_delay=self.retry_max_delay,
+            jitter=self.retry_jitter,
+            seed=self.retry_seed,
+        )
 
     @property
     def execution_model(self) -> ExecutorKind:
@@ -83,8 +113,14 @@ class AnalysisExecutor:
         repository: Any | None = None,
         job_store: Any | None = None,
         pool: Executor | None = None,
+        retry_policy: RetryPolicy | None = None,
+        logger: StructuredLogger | NullLogger | None = None,
     ) -> None:
         self.config = config or ExecutorConfig()
+        self.retry_policy = retry_policy or self.config.retry_policy
+        # По умолчанию журнал идёт в stderr в формате JSON Lines. Явный
+        # NullLogger отключает его в тестах/встраивании.
+        self.logger = logger if logger is not None else StructuredLogger()
         if isinstance(adapters, Mapping):
             self._adapters = dict(adapters)
         else:
@@ -286,6 +322,7 @@ class AnalysisExecutor:
                     self.config.default_timeout if timeout is None else timeout
                 ),
                 attempt_no=attempt_no,
+                max_attempts=self.retry_policy.max_attempts,
                 job_id=job_id,
                 submission_hash=submission_digest,
             )
@@ -296,6 +333,12 @@ class AnalysisExecutor:
             self.jobs.add(job)
             self._events[job.job_id] = _make_event()
             self._events[job.job_id].set()
+            self.logger.job_event(
+                "job_rejected",
+                job,
+                error_code=JobErrorCode.SUBMISSION_CONFLICT.value,
+                error_class=ErrorClass.PERMANENT.value,
+            )
             return SubmitResult(
                 accepted=False,
                 job=job,
@@ -324,6 +367,7 @@ class AnalysisExecutor:
                 self.config.default_timeout if timeout is None else timeout
             ),
             attempt_no=attempt_no,
+            max_attempts=self.retry_policy.max_attempts,
             job_id=job_id,
             submission_hash=submission_digest,
         )
@@ -348,6 +392,12 @@ class AnalysisExecutor:
                 self.jobs.add(job)
                 self._events[job.job_id] = _make_event()
                 self._events[job.job_id].set()
+                self.logger.job_event(
+                    "job_rejected",
+                    job,
+                    error_code=JobErrorCode.QUEUE_FULL.value,
+                    error_class=ErrorClass.PERMANENT.value,
+                )
                 return SubmitResult(
                     accepted=False,
                     job=job,
@@ -360,6 +410,7 @@ class AnalysisExecutor:
             target = self._starting if has_immediate_slot else self._pending
             target.append(job.job_id)
             self._condition.notify_all()
+            self.logger.job_event("job_queued", job)
             return SubmitResult(accepted=True, job=job)
 
     async def enqueue_prebuilt(self, job: AnalysisJob) -> SubmitResult:
@@ -410,6 +461,12 @@ class AnalysisExecutor:
                 self.jobs.save(job)
                 self._events[job.job_id] = _make_event()
                 self._events[job.job_id].set()
+                self.logger.job_event(
+                    "job_rejected",
+                    job,
+                    error_code=JobErrorCode.QUEUE_FULL.value,
+                    error_class=ErrorClass.PERMANENT.value,
+                )
                 return SubmitResult(
                     accepted=False,
                     job=job,
@@ -421,6 +478,7 @@ class AnalysisExecutor:
             target = self._starting if has_immediate_slot else self._pending
             target.append(job.job_id)
             self._condition.notify_all()
+            self.logger.job_event("job_queued", job)
             return SubmitResult(accepted=True, job=job)
 
     def _resolve_submission(self, submission: Submission | str) -> Submission:
@@ -467,6 +525,12 @@ class AnalysisExecutor:
                 self._persist_job(job)
                 self._signal_done(job_id)
                 self._condition.notify_all()
+                self.logger.job_event(
+                    "job_cancelled",
+                    job,
+                    error_code=JobErrorCode.CANCELLED.value,
+                    error_class=ErrorClass.PERMANENT.value,
+                )
                 return True
 
             if job.status is JobStatus.RUNNING:
@@ -533,17 +597,21 @@ class AnalysisExecutor:
 
     def stats(self) -> dict[str, Any]:
         counts = {status.value: 0 for status in JobStatus}
+        retries = 0
         for job in self.jobs.values():
             counts[job.status.value] += 1
+            retries += job.retry_count
         return {
             "concurrency_limit": self.config.concurrency_limit,
             "queue_limit": self.config.queue_limit,
             "executor_kind": self.config.executor_kind,
+            "max_attempts": self.retry_policy.max_attempts,
             "queued": len(self._pending),
             "starting": len(self._starting),
             "running": len(self._active),
             "total": len(self.jobs),
             "by_status": counts,
+            "retries": retries,
         }
 
     # Совместимые имена для отчётов/тестов.
@@ -580,6 +648,12 @@ class AnalysisExecutor:
                 self._condition.notify_all()
 
             self._persist_job(job)
+            adapter = self._adapters.get(job.analyzer_id)
+            self.logger.job_event(
+                "job_started",
+                job,
+                analyzer_version=str(getattr(adapter, "analyzer_version", "")),
+            )
             await self._await_job(job, task)
             # Освободилось место: будим остальных worker'ов, если в очереди
             # уже лежат задачи.
@@ -599,24 +673,136 @@ class AnalysisExecutor:
                 f"Анализатор {job.analyzer_id} не найден",
                 code=JobErrorCode.ANALYZER_NOT_FOUND,
             )
-        report = await adapter.analyze(submission, job, executor=self._pool)
-        validate_analysis_report(report)
-        return report
+        analyzer_version = str(getattr(adapter, "analyzer_version", ""))
+        last_exception: Optional[BaseException] = None
+
+        for retry_no in range(job.retry_count, job.max_attempts):
+            started_at = utc_now()
+            started_mono = time.monotonic()
+            try:
+                report = await asyncio.wait_for(
+                    adapter.analyze(submission, job, executor=self._pool),
+                    timeout=job.timeout_seconds,
+                )
+                validate_analysis_report(report)
+                job.mark_succeeded(report)
+                duration_ms = (time.monotonic() - started_mono) * 1000.0
+                self._record_attempt(
+                    job,
+                    retry_no=retry_no,
+                    status=JobStatus.SUCCEEDED,
+                    started_at=started_at,
+                    duration_ms=duration_ms,
+                    analyzer_version=analyzer_version,
+                )
+                self.logger.job_event(
+                    "attempt_finished",
+                    job,
+                    retry_no=retry_no,
+                    status=JobStatus.SUCCEEDED.value,
+                    duration_ms=duration_ms,
+                    analyzer_version=analyzer_version,
+                )
+                return report
+            except asyncio.CancelledError:
+                duration_ms = (time.monotonic() - started_mono) * 1000.0
+                self._record_attempt(
+                    job,
+                    retry_no=retry_no,
+                    status=JobStatus.CANCELLED,
+                    started_at=started_at,
+                    duration_ms=duration_ms,
+                    error_code=JobErrorCode.CANCELLED,
+                    error_class=ErrorClass.PERMANENT.value,
+                    error_message="Задача отменена во время выполнения",
+                    analyzer_version=analyzer_version,
+                )
+                raise
+            except Exception as exc:
+                duration_ms = (time.monotonic() - started_mono) * 1000.0
+                code = error_code_of(exc)
+                error_class = classify_exception(exc)
+                message = _diagnostic_message(exc)
+                self._record_attempt(
+                    job,
+                    retry_no=retry_no,
+                    status=JobStatus.FAILED,
+                    started_at=started_at,
+                    duration_ms=duration_ms,
+                    error_code=code,
+                    error_class=error_class.value,
+                    error_message=message,
+                    analyzer_version=analyzer_version,
+                )
+                self.logger.job_event(
+                    "attempt_finished",
+                    job,
+                    retry_no=retry_no,
+                    status=JobStatus.FAILED.value,
+                    duration_ms=duration_ms,
+                    error_code=code.value,
+                    error_class=error_class.value,
+                    analyzer_version=analyzer_version,
+                    detail=message,
+                )
+                last_exception = exc
+                can_retry = (
+                    error_class is ErrorClass.TRANSIENT
+                    and retry_no + 1 < job.max_attempts
+                    and not self._closed
+                )
+                if not can_retry:
+                    raise
+                job.mark_retry_scheduled(
+                    code,
+                    message,
+                    error_class=error_class.value,
+                )
+                self._persist_job(job)
+                delay = self.retry_policy.delay(retry_no + 1)
+                self.logger.job_event(
+                    "job_retry_scheduled",
+                    job,
+                    retry_no=job.retry_count,
+                    status=JobStatus.RUNNING.value,
+                    error_code=code.value,
+                    error_class=error_class.value,
+                    duration_ms=delay * 1000.0,
+                    analyzer_version=analyzer_version,
+                    detail=f"Повтор через {delay:.3f}s",
+                )
+                await asyncio.sleep(delay)
+
+        if last_exception is not None:
+            raise last_exception
+        raise AdapterError(
+            "Задача завершилась без результата",
+            code=JobErrorCode.ANALYZER_ERROR,
+        )
 
     async def _await_job(
         self,
         job: AnalysisJob,
         task: asyncio.Task[AnalysisReport],
     ) -> None:
-        """Ждёт задачу, применяя тайм-аут и обрабатывая отмену."""
+        """Ждёт задачу и обрабатывает отмену/финальную ошибку.
+
+        Тайм-аут применяется внутри ``_execute_job`` к каждой попытке, чтобы
+        transient timeout можно было повторить. Здесь остаётся только ожидание
+        и различение отмены дочерней задачи и остановки самого worker'а.
+        """
 
         try:
-            done, pending = await asyncio.wait(
-                {task},
-                timeout=job.timeout_seconds,
-            )
+            report = await task
         except asyncio.CancelledError:
-            # Останавливают самого worker'а: отменяем дочернюю задачу, но
+            if task.cancelled():
+                # Отменена сама задача (cancel во время выполнения), а не
+                # worker. Это штатное терминальное состояние.
+                if job.status is JobStatus.RUNNING:
+                    job.mark_cancelled("Задача отменена во время выполнения")
+                self._finish_job(job)
+                return
+            # Останавливают worker: отменяем дочернюю задачу, но
             # CancelledError не проглатываем.
             task.cancel()
             with suppress(asyncio.CancelledError):
@@ -625,50 +811,95 @@ class AnalysisExecutor:
                 job.mark_cancelled("Worker остановлен во время выполнения")
             self._finish_job(job)
             raise
-
-        if pending:
-            task.cancel()
-            with suppress(asyncio.CancelledError):
-                await task
-            if job.status is JobStatus.RUNNING:
-                job.mark_timed_out(
-                    f"Превышен тайм-аут {job.timeout_seconds}s"
-                )
-            self._finish_job(job)
-            return
-
-        if task.cancelled():
-            if job.status is JobStatus.RUNNING:
-                job.mark_cancelled("Задача отменена во время выполнения")
+        except Exception as exc:
+            self._apply_exception(job, exc)
         else:
-            exception = task.exception()
-            if exception is None:
-                report = task.result()
-                if job.status is JobStatus.RUNNING:
-                    job.mark_succeeded(report)
-            else:
-                self._apply_exception(job, exception)
+            if job.status is JobStatus.RUNNING:
+                # На случай адаптера, который вернул отчёт без mark_succeeded.
+                job.mark_succeeded(report)
         self._finish_job(job)
 
     def _apply_exception(self, job: AnalysisJob, exception: BaseException) -> None:
         if job.status is not JobStatus.RUNNING:
             return
+        job.error_class = classify_exception(exception).value
         if isinstance(exception, AdapterError):
+            message = _diagnostic_message(exception)
             if exception.code is JobErrorCode.TIMEOUT:
-                job.mark_timed_out(str(exception))
+                job.mark_timed_out(message)
             else:
-                job.mark_failed(exception.code, str(exception))
+                job.mark_failed(exception.code, message)
+            self._mark_manual_review(job, exception.code, message)
             return
         if isinstance(exception, asyncio.TimeoutError):
-            job.mark_timed_out(str(exception) or "Тайм-аут адаптера")
+            message = _diagnostic_message(exception) or "Тайм-аут адаптера"
+            job.mark_timed_out(message)
+            self._mark_manual_review(job, JobErrorCode.TIMEOUT, message)
             return
         if isinstance(exception, asyncio.CancelledError):
             job.mark_cancelled("Задача отменена")
             return
-        job.mark_failed(
-            JobErrorCode.ANALYZER_ERROR,
-            f"{type(exception).__name__}: {exception}",
+        message = f"{type(exception).__name__}: {_diagnostic_message(exception)}"
+        job.mark_failed(JobErrorCode.ANALYZER_ERROR, message)
+        self._mark_manual_review(job, JobErrorCode.ANALYZER_ERROR, message)
+
+    @staticmethod
+    def _mark_manual_review(
+        job: AnalysisJob,
+        code: JobErrorCode,
+        message: str,
+    ) -> None:
+        """Явно помечает задачи, для которых нужен ручной разбор.
+
+        Это не подменяет отчёт модели: score отсутствует, а job остаётся
+        failed/timed_out. Флаг нужен API и журналу, чтобы преподаватель видел
+        причину и не воспринимал отсутствие отчёта как успех.
+        """
+
+        if code in {
+            JobErrorCode.MODEL_UNAVAILABLE,
+            JobErrorCode.INVALID_MODEL_RESPONSE,
+            JobErrorCode.INVALID_JSON_RESPONSE,
+            JobErrorCode.EVIDENCE_REFERENCE_INVALID,
+            JobErrorCode.PROVIDER_ERROR,
+            JobErrorCode.TIMEOUT,
+        }:
+            job.review_required = True
+            job.processing_error = f"{code.value}: {message}"
+
+    def _record_attempt(
+        self,
+        job: AnalysisJob,
+        *,
+        retry_no: int,
+        status: JobStatus,
+        started_at: str,
+        duration_ms: float,
+        analyzer_version: str,
+        error_code: Optional[JobErrorCode] = None,
+        error_class: Optional[str] = None,
+        error_message: Optional[str] = None,
+        detail: Optional[str] = None,
+    ) -> None:
+        attempt = JobAttempt(
+            job_id=job.job_id,
+            attempt_no=job.attempt_no,
+            retry_no=retry_no,
+            status=status.value,
+            analyzer_id=job.analyzer_id,
+            analyzer_version=analyzer_version,
+            correlation_id=job.correlation_id,
+            error_code=error_code,
+            error_class=error_class,
+            error_message=error_message,
+            started_at=started_at,
+            finished_at=utc_now(),
+            duration_ms=round(duration_ms, 3),
+            detail=detail,
         )
+        record = getattr(self.jobs, "record_attempt", None)
+        if record is not None:
+            record(attempt)
 
     def _finish_job(self, job: AnalysisJob) -> None:
         self._active.discard(job.job_id)
@@ -680,6 +911,24 @@ class AnalysisExecutor:
         # выставлено, а worker сам проверит очередь на следующей итерации.
         if job.updated_at is None:
             job.updated_at = utc_now()
+        adapter = self._adapters.get(job.analyzer_id)
+        analyzer_version = str(getattr(adapter, "analyzer_version", ""))
+        duration_ms = (
+            job.duration_seconds * 1000.0
+            if job.duration_seconds is not None
+            else None
+        )
+        self.logger.job_event(
+            f"job_{job.status.value}",
+            job,
+            status=job.status.value,
+            duration_ms=duration_ms,
+            error_code=job.error_code.value if job.error_code else None,
+            error_class=job.error_class,
+            analyzer_version=analyzer_version,
+            detail=job.error_message,
+            review_required=job.review_required,
+        )
 
     def _signal_done(self, job_id: str) -> None:
         event = self._events.get(job_id)
@@ -696,3 +945,12 @@ def _submission_hash(submission: Submission) -> str:
 
     content = (submission.code or "") + (submission.text or "")
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+
+def _diagnostic_message(exc: BaseException) -> str:
+    """Безопасный текст ошибки для журнала и истории попыток."""
+
+    message = str(exc).strip()
+    if not message:
+        message = type(exc).__name__
+    return redact(message)

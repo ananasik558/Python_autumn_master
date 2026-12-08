@@ -1,0 +1,187 @@
+{
+  "release": "lab5",
+  "package_version": "1.0.0",
+  "git_commit": "ca7114f2ae81e6ae174a71734b8bb785de9262f7",
+  "git_dirty": true,
+  "generated_at": "2026-12-08T19:15:52.912660+00:00",
+  "python": "3.13.14",
+  "dependencies": [
+    "fastapi==0.162.5",
+    "uvicorn==0.54.0",
+    "pydantic==2.14.3",
+    "mlflow==3.18.0",
+    "pytest==9.1.1",
+    "httpx==0.28.1"
+  ],
+  "installed_versions": {
+    "fastapi": "0.162.5",
+    "uvicorn": "0.54.0",
+    "pydantic": "2.14.3",
+    "mlflow": "3.18.0",
+    "pytest": "9.1.1",
+    "httpx": "0.28.1"
+  },
+  "seed": 0,
+  "feature_schema": [
+    "token_jaccard",
+    "tfidf_cosine",
+    "method_disagreement",
+    "ngram_overlap_fraction_of_min",
+    "token_count_ratio",
+    "char_count_ratio",
+    "template_matched_lines",
+    "missing_score_count"
+  ],
+  "model": {
+    "mode": "stub",
+    "model_version": "stub-model-1.0.0",
+    "prompt_version": "retrieval-feedback-1.0.0",
+    "index_version": "tfidf-lr2"
+  },
+  "release_mode": "baseline_stub_offline",
+  "real_provider_configured": false,
+  "provider_key_present": false,
+  "evaluation_set": {
+    "corpus": [
+      {
+        "path": "data/corpus/assignments.jsonl",
+        "exists": true,
+        "sha256": "40ffb256b25cb59673236c1da6072da1bff6dd9fddce357a5b1824da1f56a942",
+        "bytes": 998
+      },
+      {
+        "path": "data/corpus/submissions.jsonl",
+        "exists": true,
+        "sha256": "fdedbfdd21d2f4dd19d705906f45bb279ccc7a0b25d815accad1ee96cf7aeb5e",
+        "bytes": 28710
+      },
+      {
+        "path": "data/corpus/pairs.jsonl",
+        "exists": true,
+        "sha256": "2609bb6fb2bf48aa238988f1acc10fbf5b8c081e5ba21fce8e763f206c5354d1",
+        "bytes": 49072
+      }
+    ],
+    "corpus_fingerprint": "2c24573c986d0592",
+    "report_version": "2.2.0",
+    "config_hash": "95621d61c2908e61",
+    "template_fingerprint": "d615f3d4a867013f",
+    "pairs": 40,
+    "tuning_pairs": 18,
+    "evaluation_pairs": 22
+  },
+  "baseline_metrics": {
+    "threshold": {
+      "threshold": 0.22311627505154585,
+      "confusion_matrix": {
+        "true_positive": 16,
+        "false_positive": 6,
+        "true_negative": 0,
+        "false_negative": 0
+      },
+      "tp": 16,
+      "fp": 6,
+      "tn": 0,
+      "fn": 0,
+      "precision": 0.7272727272727273,
+      "recall": 1.0,
+      "f1": 0.8421052631578948,
+      "accuracy": 0.7272727272727273,
+      "support": 22,
+      "review_rate": 1.0
+    },
+    "ml": {
+      "threshold": 0.5131571045911976,
+      "confusion_matrix": {
+        "true_positive": 13,
+        "false_positive": 2,
+        "true_negative": 4,
+        "false_negative": 3
+      },
+      "tp": 13,
+      "fp": 2,
+      "tn": 4,
+      "fn": 3,
+      "precision": 0.8666666666666667,
+      "recall": 0.8125,
+      "f1": 0.8387096774193549,
+      "accuracy": 0.7727272727272727,
+      "support": 22,
+      "review_rate": 0.6818181818181818
+    }
+  },
+  "artifacts": {
+    "similarity_summary": {
+      "path": "artifacts/lab2/summary.json",
+      "exists": true,
+      "sha256": "47b3848f89cbd48477fc39679facdfa6a1c65f4e1245f5f1fb45321f305f3d33",
+      "bytes": 6784
+    },
+    "ml_results": {
+      "path": "artifacts/lab2/ml_results.json",
+      "exists": true,
+      "sha256": "cc66aeeea2bbf1a7e368e304a1c58249f2d53c43fa0f862a0bd29986a52f0fae",
+      "bytes": 13492
+    },
+    "dockerfile": {
+      "path": "Dockerfile",
+      "exists": true,
+      "sha256": "4b4db6bb332114de85e1ce3da50e5c618f5240ad327fdb0021c16008c3ffa2a3",
+      "bytes": 850
+    },
+    "dockerfile_offline": {
+      "path": "Dockerfile.offline",
+      "exists": true,
+      "sha256": "b91bb198cfe2a8737105b86aa2b0c00ac6d9a9a66c4ce9e05faf5dd3029732b1",
+      "bytes": 812
+    },
+    "compose": {
+      "path": "docker-compose.yml",
+      "exists": true,
+      "sha256": "ac582449eded50e894fd4a1ab458f9b1efe9f84a3c82a226bd2257c41078bd15",
+      "bytes": 1637
+    },
+    "requirements": {
+      "path": "requirements-release.txt",
+      "exists": true,
+      "sha256": "132f5563ea31db69296bcf334750bf90fedab76149cfb0f354271e8949ccd8f3",
+      "bytes": 410
+    },
+    "requirements_api": {
+      "path": "requirements-api.txt",
+      "exists": true,
+      "sha256": "82c0dcb87f2ba4b7791e352e7f70ab84f1fc7341aad9cffe96df32276fa0f67d",
+      "bytes": 138
+    },
+    "final_evaluation_summary": {
+      "path": "artifacts/lab5/final_evaluation/summary.json",
+      "exists": true,
+      "sha256": "47b3848f89cbd48477fc39679facdfa6a1c65f4e1245f5f1fb45321f305f3d33",
+      "bytes": 6784
+    },
+    "release_comparison": {
+      "path": "artifacts/lab5/release_comparison.json",
+      "exists": true,
+      "sha256": "809124365f1827b4e0f22e08f49f8ddceed2ef76d826a908fbea604547d9b952",
+      "bytes": 4364
+    },
+    "clean_room_check": {
+      "path": "artifacts/lab5/clean_room_check.json",
+      "exists": true,
+      "sha256": "0a44235220f0d5fa595396a75cb8c5d4d1dd7a8a2bd35724a4885f3ea7f63952",
+      "bytes": 1386
+    },
+    "compose_config": {
+      "path": "artifacts/lab5/compose_config.txt",
+      "exists": true,
+      "sha256": "70dd3bd93c36ea0a8bece55273042dcecb212632cdc314a59e2e9b62b5859c01",
+      "bytes": 2998
+    }
+  },
+  "runtime": {
+    "offline_by_default": true,
+    "sqlite_volume": "/data",
+    "api_port": 8000,
+    "mlflow_port": 5000
+  }
+}

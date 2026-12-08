@@ -25,6 +25,7 @@ from .adapters import (
     SyncAnalyzerAdapter,
     UnavailableAnalysisAdapter,
 )
+from .errors import ErrorClass, RetryPolicy, classify_error_code, is_transient
 from .executor import AnalysisExecutor, ExecutorConfig
 from .model_adapter import (
     BatchConfig,
@@ -39,6 +40,7 @@ from .model_adapter import (
 )
 from .models import (
     AnalysisJob,
+    JobAttempt,
     JobErrorCode,
     JobStateError,
     JobStatus,
@@ -48,6 +50,7 @@ from .models import (
     build_analysis_job,
     utc_now,
 )
+from .observability import NullLogger, StructuredLogger
 
 __all__ = [
     "AdapterError",
@@ -58,6 +61,7 @@ __all__ = [
     "AnalysisJob",
     "BatchConfig",
     "CpuBoundAnalyzer",
+    "ErrorClass",
     "ExecutorConfig",
     "FailingAdapter",
     "FunctionAdapter",
@@ -65,6 +69,7 @@ __all__ = [
     "HangingAdapter",
     "InvalidAdapterResponse",
     "InvalidModelResponseError",
+    "JobAttempt",
     "JobErrorCode",
     "JobStateError",
     "JobStatus",
@@ -73,7 +78,12 @@ __all__ = [
     "ModelAdapter",
     "ModelTimeoutError",
     "ModelUnavailableError",
+    "NullLogger",
+    "RetryPolicy",
     "SlowAdapter",
+    "StructuredLogger",
+    "classify_error_code",
+    "is_transient",
     "StubModelAdapter",
     "SubmitResult",
     "SyncAnalyzerAdapter",

@@ -1,6 +1,6 @@
-﻿"""FastAPI-СЃРµСЂРІРёСЃ Р°РЅР°Р»РёР·Р°С‚РѕСЂР° Р›Р 3, СЌС‚Р°Рї Р‘.
+﻿"""FastAPI-сервис анализатора ЛР3-Б с диагностикой и восстановлением ЛР4.
 
-Р—Р°РїСѓСЃРє:
+Запуск:
     uvicorn submission_system.api.app:create_app --factory --reload
 """
 
@@ -11,38 +11,46 @@ from typing import Annotated, NoReturn
 
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query, Response
 
+from ..analyzers import LengthAnalyzer, TemplateAnalyzer
 from ..jobs import (
     AnalysisExecutor,
     BatchConfig,
     ExecutorConfig,
     GuardedModelAdapter,
     JobStatus,
+    StructuredLogger,
     StubModelAdapter,
     SyncAnalyzerAdapter,
     UnavailableAnalysisAdapter,
 )
 from ..models import Assignment
-from ..analyzers import LengthAnalyzer
 from ..persistence import SqliteStore
+from ..reliability import (
+    ReliableAnalyzerAdapter,
+    SafeLLMAdapter,
+    ScriptedModelAdapter,
+)
 from .auth import Actor, resolve_actor
 from .schemas import (
     AnalysisStartRequest,
     AnalyzerInfo,
+    AttemptResponse,
     CancelResponse,
+    FeedbackResponse,
     HealthResponse,
     JobResponse,
     ReportResponse,
     SubmissionCreate,
     SubmissionResponse,
+    TeacherDecisionCreate,
+    TeacherDecisionResponse,
 )
 from .service import AnalysisApiService, ServiceError
 from .settings import Settings
 
 
-def build_adapters(
-    settings: Settings,
-) -> dict:
-    """Baseline Рё model-adapter Р·Р° РѕРґРЅРёРј РєРѕРЅС‚СЂР°РєС‚РѕРј AnalysisAdapter."""
+def build_adapters(settings: Settings) -> dict:
+    """Baseline и model-adapter работают через один контракт AnalysisAdapter."""
 
     baseline = SyncAnalyzerAdapter(
         LengthAnalyzer(),
@@ -51,11 +59,20 @@ def build_adapters(
         mlflow_run_id=settings.mlflow_run_id,
         adapter_id="baseline",
     )
+    # Демонстрационный анализатор с evidence: учитель видит конкретные строки.
+    template = SyncAnalyzerAdapter(
+        TemplateAnalyzer(),
+        Assignment(
+            assignment_id="stage-b-template",
+            allowed_template="print(1)\n",
+        ),
+        adapter_id="template",
+    )
     if settings.model_mode == "unavailable":
         model = UnavailableAnalysisAdapter(
             analyzer_id="model",
             config_hash="model-unavailable",
-            message="Р’РЅРµС€РЅСЏСЏ РјРѕРґРµР»СЊ РЅРµ РЅР°СЃС‚СЂРѕРµРЅР°; РґРѕСЃС‚СѓРїРµРЅ С‚РѕР»СЊРєРѕ baseline",
+            message="Внешняя модель не настроена; доступен только baseline",
         )
     else:
         model = GuardedModelAdapter(
@@ -71,7 +88,30 @@ def build_adapters(
             mlflow_run_id=settings.mlflow_run_id,
             reported_model_version=settings.model_version,
         )
-    return {"baseline": baseline, "model": model}
+
+    # ЛР4: отдельные адаптеры для демонстрации fallback и безопасного LLM.
+    # Исходный ``model`` оставлен без изменений, чтобы отказ модели был виден
+    # явно; ``reliable_model`` возвращает baseline только с пометкой fallback.
+    reliable_model = ReliableAnalyzerAdapter(
+        primary=model,
+        fallback=baseline if settings.fallback_enabled else None,
+        analyzer_id="reliable_model",
+        analyzer_version="1.0.0",
+        max_input_chars=settings.max_input_chars,
+    )
+    llm = SafeLLMAdapter(
+        ScriptedModelAdapter(),
+        max_input_chars=settings.max_input_chars,
+        model_version=settings.model_version,
+        prompt_version=settings.prompt_version,
+    )
+    return {
+        "baseline": baseline,
+        "template": template,
+        "model": model,
+        "reliable_model": reliable_model,
+        "llm": llm,
+    }
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -79,6 +119,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     store = SqliteStore(settings.db_path)
     recovered = store.initialize()
 
+    logger = (
+        StructuredLogger(path=settings.structured_log_path)
+        if settings.structured_log_path
+        else None
+    )
     adapters = build_adapters(settings)
     executor = AnalysisExecutor(
         adapters,
@@ -87,11 +132,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             queue_limit=settings.queue_limit,
             default_timeout=settings.default_timeout,
             executor_kind=settings.execution_model,  # type: ignore[arg-type]
+            max_attempts=settings.max_attempts,
+            retry_base_delay=settings.retry_base_delay,
+            retry_max_delay=settings.retry_max_delay,
+            retry_jitter=settings.retry_jitter,
+            retry_seed=settings.retry_seed,
         ),
         repository=store.submissions,
         job_store=store.jobs,
+        logger=logger,
     )
     service = AnalysisApiService(store, executor, settings)
+    service.recovery = dict(recovered)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -101,10 +153,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         finally:
             await executor.shutdown(wait=True)
             store.close()
+            if logger is not None:
+                logger.close()
 
     app = FastAPI(
         title="Submission analysis service",
-        version="3.1.0-stage-b",
+        version="1.0.0",
         lifespan=lifespan,
     )
     app.state.settings = settings
@@ -112,12 +166,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.executor = executor
     app.state.service = service
     app.state.recovered = recovered
+    app.state.logger = logger
 
     def require_actor(
         x_api_key: Annotated[str | None, Header(alias="X-API-Key")] = None,
         authorization: Annotated[str | None, Header()] = None,
     ) -> Actor:
-        # Р›РѕРєР°Р»СЊРЅС‹Р№ СЂРµР¶РёРј Р±РµР· РєР»СЋС‡РµР№: РїРѕР»РЅС‹Р№ РґРѕСЃС‚СѓРї С‚РѕР»СЊРєРѕ РґР»СЏ СЂР°Р·СЂР°Р±РѕС‚РєРё.
+        # Локальный режим без ключей: полный доступ только для разработки.
         if not settings.api_key and not settings.student_keys and not settings.teacher_keys:
             return Actor(actor_id="anonymous", role="admin")
         provided = x_api_key
@@ -129,7 +184,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if actor is None:
             raise HTTPException(
                 status_code=401,
-                detail={"code": "unauthorized", "message": "РўСЂРµР±СѓРµС‚СЃСЏ API-РєР»СЋС‡"},
+                detail={"code": "unauthorized", "message": "Требуется API-ключ"},
                 headers={"WWW-Authenticate": "Bearer"},
             )
         return actor
@@ -264,6 +319,108 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return ReportResponse.from_report(report)
 
     @router.post(
+        "/analysis-jobs/{job_id}/decisions",
+        response_model=TeacherDecisionResponse,
+        status_code=201,
+    )
+    def create_decision(
+        job_id: str,
+        payload: TeacherDecisionCreate,
+        actor: Actor = Depends(require_actor),
+    ) -> TeacherDecisionResponse:
+        try:
+            decision = service.create_decision(job_id, payload, actor)
+        except ServiceError as error:
+            raise_service_error(error)
+        return TeacherDecisionResponse.from_decision(decision)
+
+    @router.get(
+        "/analysis-jobs/{job_id}/decisions",
+        response_model=list[TeacherDecisionResponse],
+    )
+    def list_decisions(
+        job_id: str,
+        actor: Actor = Depends(require_actor),
+    ) -> list[TeacherDecisionResponse]:
+        try:
+            decisions = service.list_decisions(job_id, actor)
+        except ServiceError as error:
+            raise_service_error(error)
+        return [TeacherDecisionResponse.from_decision(item) for item in decisions]
+
+    @router.get(
+        "/analysis-jobs/{job_id}/feedback",
+        response_model=FeedbackResponse,
+    )
+    def get_feedback(
+        job_id: str,
+        actor: Actor = Depends(require_actor),
+    ) -> FeedbackResponse:
+        try:
+            report, decisions = service.get_feedback(job_id, actor)
+        except ServiceError as error:
+            raise_service_error(error)
+        responses = [
+            TeacherDecisionResponse.from_decision(item) for item in decisions
+        ]
+        return FeedbackResponse(
+            report=ReportResponse.from_report(report),
+            decisions=responses,
+            latest_decision=responses[-1] if responses else None,
+            analyzer_feedback=report.rubric_feedback,
+        )
+
+    @router.post(
+        "/reports/{report_id}/decisions",
+        response_model=TeacherDecisionResponse,
+        status_code=201,
+    )
+    def create_decision_for_report(
+        report_id: str,
+        payload: TeacherDecisionCreate,
+        actor: Actor = Depends(require_actor),
+    ) -> TeacherDecisionResponse:
+        try:
+            decision = service.create_decision_for_report(report_id, payload, actor)
+        except ServiceError as error:
+            raise_service_error(error)
+        return TeacherDecisionResponse.from_decision(decision)
+
+    @router.get(
+        "/reports/{report_id}/decisions",
+        response_model=list[TeacherDecisionResponse],
+    )
+    def list_decisions_for_report(
+        report_id: str,
+        actor: Actor = Depends(require_actor),
+    ) -> list[TeacherDecisionResponse]:
+        job = service.store.jobs.find_by_report_id(report_id)
+        if job is None:
+            raise HTTPException(
+                status_code=404,
+                detail={"code": "report_not_found", "message": "Отчёт не найден"},
+            )
+        try:
+            decisions = service.list_decisions(job.job_id, actor)
+        except ServiceError as error:
+            raise_service_error(error)
+        return [TeacherDecisionResponse.from_decision(item) for item in decisions]
+
+    @router.get(
+        "/analysis-jobs/{job_id}/attempts",
+        response_model=list[AttemptResponse],
+    )
+    def get_attempts(
+        job_id: str,
+        actor: Actor = Depends(require_actor),
+    ) -> list[AttemptResponse]:
+        try:
+            attempts = service.get_attempts(job_id, actor)
+        except ServiceError as error:
+            raise_service_error(error)
+        return [AttemptResponse.from_attempt(item) for item in attempts]
+
+    @router.post(
         "/analysis-jobs/{job_id}/cancel",
         response_model=CancelResponse,
     )
@@ -288,8 +445,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         del actor
         return service.analyzers()
 
+    @router.get("/diagnostics/stats")
+    def diagnostics_stats(
+        actor: Actor = Depends(require_actor),
+    ) -> dict:
+        del actor
+        return service.stats()
+
     app.include_router(router)
-    # РљРѕСЂРѕС‚РєРёРµ РїСѓС‚Рё СѓРґРѕР±РЅС‹ РґР»СЏ Р»РѕРєР°Р»СЊРЅРѕРіРѕ Р·Р°РїСѓСЃРєР°, РІРµСЂСЃРёСЏ вЂ” РґР»СЏ РєР»РёРµРЅС‚РѕРІ.
+    # Короткие пути удобны для локального запуска; версия — для клиентов.
     app.include_router(router, prefix="/api/v1")
     return app
-

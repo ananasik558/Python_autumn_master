@@ -1,0 +1,61 @@
+{
+  "job": {
+    "job_id": "job-536b43f162f5412bb9191e1e9f871c67",
+    "status": "succeeded",
+    "analyzer_id": "template"
+  },
+  "submission": {
+    "submission_id": "sub-demo-1",
+    "ai_declaration": true
+  },
+  "report": {
+    "report_id": "report-355015560a4c40a38b06a46eb63c725c",
+    "score": null,
+    "rubric_feedback": "Найдено 1 точных совпадений с разрешённым шаблоном. Совпадение разрешено.",
+    "evidence": [
+      {
+        "line_number": 1,
+        "text": "print(1)",
+        "type": "match"
+      }
+    ]
+  },
+  "teacher_decisions": [
+    {
+      "decision_id": "decision-41543025960849c78bc60b13ef5e2c86",
+      "report_id": "report-355015560a4c40a38b06a46eb63c725c",
+      "teacher_id": "teacher-bfc61fa9e2ab",
+      "outcome": "policy_violation",
+      "rationale": "Найдено совпадение с чужой работой; требуется разбор с преподавателем.",
+      "created_at": "2026-12-08T18:45:53.960912+00:00"
+    },
+    {
+      "decision_id": "decision-50d3872eb6b946918f72919bb88e2fab",
+      "report_id": "report-355015560a4c40a38b06a46eb63c725c",
+      "teacher_id": "teacher-9ae4a4da62cd",
+      "outcome": "needs_clarification",
+      "rationale": "Студенту нужно пояснить происхождение кода.",
+      "created_at": "2026-12-08T18:45:53.979444+00:00"
+    }
+  ],
+  "student_feedback": {
+    "report_id": "report-355015560a4c40a38b06a46eb63c725c",
+    "score": null,
+    "analyzer_feedback": "Найдено 1 точных совпадений с разрешённым шаблоном. Совпадение разрешено.",
+    "latest_decision": {
+      "decision_id": "decision-50d3872eb6b946918f72919bb88e2fab",
+      "report_id": "report-355015560a4c40a38b06a46eb63c725c",
+      "teacher_id": "teacher-9ae4a4da62cd",
+      "outcome": "needs_clarification",
+      "rationale": "Студенту нужно пояснить происхождение кода.",
+      "created_at": "2026-12-08T18:45:53.979444+00:00"
+    }
+  },
+  "invariants": {
+    "two_decisions_preserved": true,
+    "score_not_filled": true,
+    "rubric_feedback_not_changed": true,
+    "policy_violation_has_rationale": true
+  },
+  "caveat": "Outcome выставляет преподаватель. Анализатор не присваивает no_issue/needs_clarification/policy_violation автоматически."
+}

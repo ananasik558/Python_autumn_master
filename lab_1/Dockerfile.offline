@@ -1,0 +1,26 @@
+# Временный/офлайн-вариант сборки для окружений без доступа к PyPI.
+# Требует wheelhouse, подготовленный через pip download.
+FROM python:3.13-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    ANALYZER_DB_PATH=/data/analysis.db \
+    ANALYZER_MODEL_MODE=stub \
+    ANALYZER_LOG_PATH=/data/structured_logs.jsonl \
+    PYTHONPATH=/app/src
+
+WORKDIR /app
+
+COPY wheelhouse /wheelhouse
+COPY requirements-api.txt ./
+RUN pip install --no-index --find-links=/wheelhouse -r requirements-api.txt
+
+COPY src ./src
+COPY scripts ./scripts
+COPY data ./data
+COPY docs ./docs
+
+RUN mkdir -p /data /app/artifacts/lab5
+
+EXPOSE 8000
+CMD ["uvicorn", "submission_system.api.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]

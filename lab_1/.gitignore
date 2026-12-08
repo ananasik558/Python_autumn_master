@@ -8,3 +8,10 @@ dist/
 artifacts/lab3/*.db
 artifacts/lab3/*.db-wal
 artifacts/lab3/*.db-shm
+
+# release-1.0/ — распакованная копия, в git храним только архив.
+release-1.0/
+wheelhouse/
+artifacts/lab5/docker-data/
+artifacts/lab5/mlflow/
+artifacts/lab5/data/

@@ -1,0 +1,61 @@
+{
+  "base_url": "http://127.0.0.1:18001",
+  "commands": [
+    {
+      "method": "GET",
+      "path": "/health",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/submissions",
+      "status": 201
+    },
+    {
+      "method": "POST",
+      "path": "/analysis-jobs",
+      "status": 202
+    },
+    {
+      "method": "GET",
+      "path": "/analysis-jobs/job-84db024e4d13454886b64cfad5e151dc/report",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/reports/report-8b7ea06aded14ee59ea350f6f728b83e/decisions",
+      "status": 201
+    },
+    {
+      "method": "GET",
+      "path": "/analysis-jobs/job-84db024e4d13454886b64cfad5e151dc/feedback",
+      "status": 200
+    }
+  ],
+  "health": {
+    "status": "ok",
+    "database": "/data/analysis.db",
+    "recovered": {
+      "interrupted": 0,
+      "inconsistent": 0,
+      "recovered_completed": 0,
+      "recovery_ms": 1.12
+    }
+  },
+  "job": {
+    "job_id": "job-84db024e4d13454886b64cfad5e151dc",
+    "status": "succeeded",
+    "report_id": "report-8b7ea06aded14ee59ea350f6f728b83e"
+  },
+  "report": {
+    "report_id": "report-8b7ea06aded14ee59ea350f6f728b83e",
+    "score": null,
+    "evidence_lines": 1
+  },
+  "feedback": {
+    "decisions": 1,
+    "latest_outcome": "policy_violation",
+    "score": null
+  },
+  "verdict": "ok"
+}
